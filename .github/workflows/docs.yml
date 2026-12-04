@@ -27,6 +27,8 @@ concurrency:
 
 jobs:
   build:
+    # upstream only: the site needs upstream's installation catalog (its Pages branch); a fork has none
+    if: github.repository == 'openfashion-labs/ac9_cloth_sim'
     runs-on: ubuntu-latest
     outputs:
       source_head: ${{ steps.catalog.outputs.source_head }}
