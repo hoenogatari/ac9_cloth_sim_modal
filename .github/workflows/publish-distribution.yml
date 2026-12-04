@@ -30,7 +30,8 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    # upstream only: a fork (the Cloud GPU fork) has its own cloud-release.yml
+    if: github.ref == 'refs/heads/main' && github.repository == 'openfashion-labs/ac9_cloth_sim'
     runs-on: ubuntu-latest
     permissions:
       contents: write

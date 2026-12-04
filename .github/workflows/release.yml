@@ -73,6 +73,8 @@ env:
 
 jobs:
   build:
+    # upstream only: a fork (the Cloud GPU fork) has its own cloud-release.yml
+    if: github.repository == 'openfashion-labs/ac9_cloth_sim'
     runs-on: ubuntu-latest
     # the add-on is the ac9_cloth_sim/ folder of the repository (README, CHANGELOG and docs/ stay at the top)
     defaults:
