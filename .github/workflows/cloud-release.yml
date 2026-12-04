@@ -1,0 +1,120 @@
+# Cloud GPU release: the macOS (Apple Silicon) and Linux ZIPs with the Modal client bundled
+# (ac9_cloth_sim/tools/build_cloud_release.py).
+#
+#   * Actions > Cloud GPU release > Run workflow: builds and tests, the ZIPs are kept as the run's artifact
+#   * push a tag cloud-v<version> (the version in blender_manifest.toml, e.g. cloud-v0.6.0): the same, then a
+#     GitHub Release of that tag with both ZIPs attached
+#
+# The release uses the token GitHub gives this run (contents: write), so nobody signs in. The tag prefix keeps
+# upstream's own release.yml (tags v*) from running.
+name: Cloud GPU release
+
+on:
+  push:
+    tags: ["cloud-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cloud-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # The Blender that builds the extension: the same pinned version and sha256 as release.yml
+  BLENDER_VERSION: "5.2.1"
+  BLENDER_SHA256: "a31f524fa99a527d3d52b7f5aaa68c34e1a19d5a1c9473f79c5cc610fd5b10e9"
+  TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+defaults:
+  run:
+    shell: bash          # explicit: GitHub then runs with -eo pipefail (a failed build piped into tee fails the step)
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tag matches the add-on version
+        if: env.TAG != ''
+        working-directory: ac9_cloth_sim
+        run: |
+          ver=$(sed -nE 's/^version = "([^"]+)".*/\1/p' blender_manifest.toml)
+          if [ "$TAG" != "cloud-v$ver" ]; then
+            echo "::error::tag $TAG does not match blender_manifest.toml version $ver (expected cloud-v$ver)"
+            exit 1
+          fi
+
+      - name: Tests without Blender (Cloud GPU runner, undefined names, repository layout)
+        working-directory: ac9_cloth_sim
+        run: python3 -m unittest tests.test_cloud_runner tests.test_undefined_names tests.test_repo_layout
+
+      # Outside the source tree (RUNNER_TEMP), so the build does not pack Blender into the ZIP
+      - name: Download Blender
+        run: |
+          series="${BLENDER_VERSION%.*}"
+          url="https://download.blender.org/release/Blender${series}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 --retry-connrefused --retry-all-errors -o blender.tar.xz "$url"
+          echo "${BLENDER_SHA256}  blender.tar.xz" | sha256sum -c -
+          mkdir blender
+          tar -xJf blender.tar.xz -C blender --strip-components=1
+
+      - name: Install libraries Blender needs to start headless
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            libxi6 libxrender1 libxkbcommon0 libsm6 libice6 libgl1 libegl1 libxxf86vm1 libxfixes3 libgomp1
+
+      # Downloads the Modal client wheels for each platform and checks them against cloud/wheels.lock.json
+      - name: Build the Cloud GPU ZIPs
+        working-directory: ac9_cloth_sim
+        run: |
+          python3 tools/build_cloud_release.py --blender "$RUNNER_TEMP/blender/blender" --out "$RUNNER_TEMP/dist" \
+            | tee "$RUNNER_TEMP/build.txt"
+          ls -la "$RUNNER_TEMP/dist"
+          test "$(ls "$RUNNER_TEMP"/dist/*.zip | wc -l)" -eq 2
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ac9_cloth_sim-cloud-${{ github.sha }}
+          path: ${{ runner.temp }}/dist/*.zip
+          if-no-files-found: error
+
+      - name: Publish the GitHub Release
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="${TAG#cloud-v}"
+          sums=$(cd "$RUNNER_TEMP/dist" && sha256sum *.zip)
+          {
+            echo "AC9 Cloth Sim $ver with Cloud GPU (Modal)."
+            echo
+            echo "Install: Blender 5.2 > Edit > Preferences > Get Extensions > Install from Disk, pick the ZIP for your system."
+            echo "Then in the add-on preferences set Compute to Cloud GPU (Modal), paste a Modal token"
+            echo "(https://modal.com/settings/tokens), pick a GPU and press Connect."
+            echo
+            echo "- macOS (Apple Silicon): ac9_cloth_sim-$ver-macos_arm64.zip"
+            echo "- Linux (x64): ac9_cloth_sim-$ver-linux_x64.zip"
+            echo "- Windows with a local NVIDIA GPU: use the upstream release (openfashion-labs/ac9_cloth_sim)"
+            echo
+            echo "Simulate, Re-dress and Continue run in your own Modal workspace and are billed to it per second."
+            echo "Live and Local Sim need a local NVIDIA GPU."
+            echo
+            echo "SHA-256:"
+            echo '```'
+            echo "$sums"
+            echo '```'
+            echo
+            echo "Built from $(git rev-parse HEAD)."
+          } > "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP"/dist/*.zip --clobber
+          else
+            gh release create "$TAG" "$RUNNER_TEMP"/dist/*.zip \
+              --title "AC9 Cloth Sim $ver + Cloud GPU" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          fi
