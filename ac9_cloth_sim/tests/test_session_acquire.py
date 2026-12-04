@@ -167,7 +167,8 @@ class RendezvousTests(unittest.TestCase):
                 def spawn(*a,**kw):spawned.append(1);return process
                 self.scope.update(self=NS(python='python',log=stream,_native_io=None),os=os,d=area,
                     subprocess=subprocess,env={},args=[],RUN_STAGES='fixture-worker',_trace=lambda *a,**kw:None,
-                    _prepared_candidate=NS(OwnedProcess=spawn))
+                    _prepared_candidate=NS(OwnedProcess=spawn),
+                    cloud_ui=NS(solver_command=lambda python,script,args:[python,script,*args]))
                 # The post-spawn trace reads pid.
                 process=NS(pid=123)
                 exec(compile(ast.Module(body=[launch],type_ignores=[]),'<actual cold entry>','exec'),self.scope)

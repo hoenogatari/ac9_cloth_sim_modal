@@ -2,6 +2,13 @@
 
 [English](README.en.md)
 
+> **このフォークはクラウド GPU（Modal）を足したものです。** アドオンの NVIDIA 向けソルバーをそのまま、ご自分の
+> [Modal](https://modal.com) のワークスペースで借りた GPU で動かします。NVIDIA GPU の無い Mac（Apple Silicon）や
+> Linux でもシミュレーションできます。アドオンの設定で「計算する場所」を「クラウド GPU（Modal）」にし、Modal の
+> トークンを貼り、GPU を選んで「接続」を押します。シミュレート・再着装・続きはクラウドで動き、料金はご自分の Modal
+> アカウントに秒単位でかかります。ライブとローカルシムには、これまでどおり手元の NVIDIA GPU が要ります。
+> それ以外は [openfashion-labs/ac9_cloth_sim](https://github.com/openfashion-labs/ac9_cloth_sim) のまま（GPL-3.0-or-later）です。
+
 Blender の中で、2D の型紙と 3D の服を行き来しながら服を作るアドオンです。
 型紙を描いて縫い合わせ、アバターに着せて、物理シミュレーションでシルエットやドレープを確かめます。
 手持ちの型紙（BOM.xml・DXF）や、UV シーム付きのメッシュから始めることもできます。

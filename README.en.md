@@ -2,6 +2,13 @@
 
 [日本語](README.md)
 
+> **This fork adds Cloud GPU (Modal).** It runs the add-on's unchanged NVIDIA solver on a rented GPU in your own
+> [Modal](https://modal.com) workspace, so you can simulate on a Mac (Apple Silicon) or a Linux machine without an
+> NVIDIA GPU. In the add-on preferences, set **Compute** to **Cloud GPU (Modal)**, paste a Modal token, pick a GPU
+> and press **Connect**. Simulate, Re-dress and Continue then run in the cloud and are billed to your Modal account
+> per second; Live and Local Sim still need a local NVIDIA GPU. Builds: `ac9_cloth_sim/tools/build_cloud_release.py`.
+> Everything else is [openfashion-labs/ac9_cloth_sim](https://github.com/openfashion-labs/ac9_cloth_sim), GPL-3.0-or-later.
+
 A Blender add-on for making garments while moving between 2D patterns and 3D clothes.
 Draw patterns, sew them together, dress an avatar, and check the silhouette and drape with a physics simulation.
 You can also start from existing patterns (BOM.xml, DXF) or a mesh with UV seams.

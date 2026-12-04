@@ -56,7 +56,9 @@ def run(source, denial):
                  RUN_STAGES='fixture-runner', _PRELOAD={}, _trace=lambda *a, **kw: None,
                  solver_process_env=lambda *a: {}, retired_running=lambda: False,_session_invalidate=lambda:None,
                  reap_retired=lambda: None, _prepared_end=lambda *a: None,
-                 _standby_take=lambda *a: None, _prepared_candidate=SimpleNamespace(OwnedProcess=spawn))
+                 _standby_take=lambda *a: None, _prepared_candidate=SimpleNamespace(OwnedProcess=spawn),
+                 # the local-GPU command line (Cloud GPU off): python script args
+                 cloud_ui=SimpleNamespace(solver_command=lambda python, script, args: [python, script, *args]))
     exec(compile(ast.Module(body=methods, type_ignores=[]), 'dress.py', 'exec'), scope)
     ctx = SimpleNamespace(scene=SimpleNamespace(ac9_cloth_sim=SimpleNamespace()))
     with tempfile.TemporaryDirectory() as root, patch.dict(sys.modules, modules):

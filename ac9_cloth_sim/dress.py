@@ -40,6 +40,7 @@ from . import placed_view as PLV
 from . import store
 from . import prepare_build as PB
 from . import job_archive as JA
+from . import cloud_ui
 from . import blend_record as BR
 from . import live_key as _LK
 from . import undo_guard as UG
@@ -630,6 +631,9 @@ def _migrate_keep_frames():
 def fast_start(context=None):
     """Preferences > Fast Simulation Start (on by default): the waiting solver, the Live model kept between runs
     and the Live built ahead, all on or all off. False when the preferences cannot be read."""
+    # Cloud GPU: the waiting solver, the kept Live model and the builds ahead are local GPU processes
+    if cloud_ui.enabled(context or bpy.context):
+        return False
     try:
         return bool(getattr(addon_prefs(context or bpy.context), 'fast_start', True))
     except Exception:
@@ -652,6 +656,8 @@ def newton_python(context):
     are installed (the release ZIP: warp and newton in the extensions' site-packages)."""
     from . import distribution as runtime
     if runtime.worker_blocked():return None
+    if cloud_ui.enabled(context):
+        return sys.executable              # Cloud GPU: Blender's own Python starts cloud/runner.py (solver_command)
     prefs = addon_prefs(context)
     for p in ((prefs.newton_python if prefs else ''), os.environ.get('AC9_CLOTH_SIM_PYTHON', '')):
         if not p:continue
@@ -704,7 +710,10 @@ def solver_process_env(python, solver_env):
     env.update(solver_env)
     runtime_temp = JA.worker_temp(bpy.context)
     env.update(TEMP=runtime_temp, TMP=runtime_temp, TMPDIR=runtime_temp)
-    if os.path.normcase(python) == os.path.normcase(sys.executable):
+    if cloud_ui.enabled():
+        # Cloud GPU: Blender's own Python runs cloud/runner.py with the bundled Modal client and the token
+        env = cloud_ui.environment(env)
+    elif os.path.normcase(python) == os.path.normcase(sys.executable):
         # Blender's own Python (the release): the bundled wheels' folders first
         env['PYTHONPATH'] = os.pathsep.join(solver_path() + [x for x in [env.get('PYTHONPATH')] if x])
     env['AC9_DRESS'] = '1'          # the stage-start check warns and goes on here (solver/start_check.py)
@@ -4306,7 +4315,7 @@ def _standby_start(python, env, cfg1):
         _PRELOAD.update(state='loading', completed=0, phase='imports', error='')
         lf = open(os.path.join(tempfile.gettempdir(), f'ac9_cloth_sim_standby_{os.getpid()}.txt'), 'w',
                   encoding='utf-8')
-        _STANDBY['proc'] = _prepared_candidate.OwnedProcess([python, RUN_STAGES, '--standby', cfg1], stdin=subprocess.PIPE,
+        _STANDBY['proc'] = _prepared_candidate.OwnedProcess(cloud_ui.solver_command(python, RUN_STAGES, ['--standby', cfg1]), stdin=subprocess.PIPE,
                                             stdout=lf, stderr=subprocess.STDOUT, env=child_env, text=True,
                                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         _trace('standby_spawned', child_pid=_STANDBY['proc'].pid)
@@ -5483,7 +5492,13 @@ class AC9_OT_SimDress(bpy.types.Operator):
             type(self).request_stop(context)
             return {'CANCELLED'}
         from . import distribution
-        runtime_error = distribution.launch_error()
+        if cloud_ui.enabled(context):
+            # Cloud GPU: no local runtime or driver to check; Live and Local Sim keep a local solver session
+            runtime_error = cloud_ui.launch_error(context)
+            if runtime_error is None and self.mode in ('LIVE', 'LOCAL'):
+                runtime_error = "Live and Local Sim need a local NVIDIA GPU; Simulate, Re-dress and Continue run in the cloud"
+        else:
+            runtime_error = distribution.launch_error()
         if runtime_error:
             self.report({'ERROR'}, MSG.message(runtime_error))
             return {'CANCELLED'}
@@ -5500,7 +5515,7 @@ class AC9_OT_SimDress(bpy.types.Operator):
         # an NVIDIA driver missing or older than the bundled CUDA: said at the press, before minutes of building the
         # GPU programs end in a failure; the run goes on (core/driver_check.py)
         from .core import driver_check
-        dw = driver_check.warning()
+        dw = None if cloud_ui.enabled(context) else driver_check.warning()
         if dw is not None:
             self.report({'WARNING'}, MSG.message(dw[0], *dw[1]))
         if self.mode == 'LIVE' and getattr(props, 'accurate_research', False):
@@ -5861,7 +5876,7 @@ class AC9_OT_SimDress(bpy.types.Operator):
             if self.log.closed or self.log.name!=os.path.join(d,'solver_stdout.txt'):
                 self.log.close()
                 self.log=open(os.path.join(d,'solver_stdout.txt'),'w',encoding='utf8')
-            proc=_prepared_candidate.OwnedProcess([self.python,RUN_STAGES,*args],stdout=self.log,stderr=subprocess.STDOUT,
+            proc=_prepared_candidate.OwnedProcess(cloud_ui.solver_command(self.python,RUN_STAGES,args),stdout=self.log,stderr=subprocess.STDOUT,
                                   env=launch_env,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
             if self._native_io is not None:self._native_io.launched(proc)
             _trace('new_process_spawned',child_pid=proc.pid)
@@ -7920,8 +7935,19 @@ def _experimental_changed(self, context):
     toolbar.sync(context)
 
 
+_CLOUD_PROPS = cloud_ui.properties()
+
+
 class AC9ClothSimPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
+
+    # Compute: the local NVIDIA GPU or Cloud GPU (Modal), and Cloud GPU's token and GPU type (cloud_ui.py)
+    compute: _CLOUD_PROPS['compute']
+    modal_token_id: _CLOUD_PROPS['modal_token_id']
+    modal_token_secret: _CLOUD_PROPS['modal_token_secret']
+    modal_gpu: _CLOUD_PROPS['modal_gpu']
+    modal_state: _CLOUD_PROPS['modal_state']
+    modal_status: _CLOUD_PROPS['modal_status']
 
     simulation_work_dir: bpy.props.StringProperty(
         name=JA.WORK_LABEL, description=JA.WORK_HELP, subtype='DIR_PATH', default='')
@@ -8012,6 +8038,7 @@ class AC9ClothSimPreferences(bpy.types.AddonPreferences):
     def draw(self, context):
         from . import distribution
         distribution.draw(self.layout, context)
+        cloud_ui.draw(self.layout, self)
         self.layout.prop(self, "newton_python")
         self.layout.prop(self, "simulation_work_dir")
         self.layout.row().prop(self, "default_unit", expand=True)
@@ -8149,7 +8176,7 @@ class AC9_OT_SimLog(bpy.types.Operator):
         return {'FINISHED'}
 
 
-CLASSES = (AC9ClothSimPreferences, AC9_OT_SimDress, AC9_OT_SimEditFrame, AC9_OT_SimMirrorResult, AC9_OT_SimReset, AC9_OT_SimCollider,
+CLASSES = (AC9ClothSimPreferences, *cloud_ui.CLASSES, AC9_OT_SimDress, AC9_OT_SimEditFrame, AC9_OT_SimMirrorResult, AC9_OT_SimReset, AC9_OT_SimCollider,
            AC9_OT_SimLog, AC9_OT_SimDeleteCache, AC9_OT_SimCleanUp, AC9_OT_OpenLatencyLogs)
 
 

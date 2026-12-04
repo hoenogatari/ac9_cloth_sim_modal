@@ -2327,6 +2327,12 @@ JA = {
     "; the mirror-linked pair could not fit both sides within the seam-gap limit: Unlink to fit each side independently": "; ミラー像連動のままでは両側を縫い目の許容隙間内へ合わせられません。左右を別々に合わせるには連動を外してください",
     "No placed pieces to simulate": "シミュレーションする配置済みピースがありません",
     "Skipping {0} unplaced": "未配置 {0} 枚は計算から除外",
+    # Cloud GPU (cloud_ui.py): the buttons are translated during development, as the rules ask
+    'Connect': '接続',
+    'Create a Modal Token': 'Modal のトークンを作る',
+    'Compute': '計算する場所',
+    'Local NVIDIA GPU': 'この PC の NVIDIA GPU',
+    'Cloud GPU (Modal)': 'クラウド GPU（Modal）',
 }
 
 JA.update({
