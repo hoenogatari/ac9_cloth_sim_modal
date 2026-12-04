@@ -52,14 +52,41 @@ jobs:
         working-directory: ac9_cloth_sim
         run: python3 -m unittest tests.test_cloud_runner tests.test_undefined_names tests.test_repo_layout
 
-      # Outside the source tree (RUNNER_TEMP), so the build does not pack Blender into the ZIP
+      # Kept between runs (keyed by the pinned sha256): later builds do not download Blender again
+      - name: Cache the Blender download
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blender.tar.xz
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64-${{ env.BLENDER_SHA256 }}
+
+      # Outside the source tree (RUNNER_TEMP), so the build does not pack Blender into the ZIP.
+      # download.blender.org answers some CI runners with 403; the official mirrors carry the same file, and the
+      # pinned sha256 decides whichever answered.
       - name: Download Blender
         run: |
           series="${BLENDER_VERSION%.*}"
-          url="https://download.blender.org/release/Blender${series}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          path="release/Blender${series}/blender-${BLENDER_VERSION}-linux-x64.tar.xz"
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 --retry-connrefused --retry-all-errors -o blender.tar.xz "$url"
-          echo "${BLENDER_SHA256}  blender.tar.xz" | sha256sum -c -
+          ok=0
+          if [ -f blender.tar.xz ] && echo "${BLENDER_SHA256}  blender.tar.xz" | sha256sum -c --quiet -; then
+            echo "Blender from the cache"; ok=1
+          fi
+          for base in https://download.blender.org \
+                      https://mirrors.ocf.berkeley.edu/blender \
+                      https://ftp.nluug.nl/pub/graphics/blender \
+                      https://mirror.clarkson.edu/blender; do
+            [ "$ok" = 1 ] && break
+            echo "Trying $base"
+            rm -f blender.tar.xz
+            if curl -fsSL --retry 2 --retry-connrefused -o blender.tar.xz "$base/$path" \
+               && echo "${BLENDER_SHA256}  blender.tar.xz" | sha256sum -c -; then
+              ok=1
+            fi
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Blender ${BLENDER_VERSION} could not be downloaded from any source"
+            exit 1
+          fi
           mkdir blender
           tar -xJf blender.tar.xz -C blender --strip-components=1
 
