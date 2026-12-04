@@ -105,15 +105,17 @@ def snapshot(root):
 
 
 class Mirror:
-    """Writes streamed solver files locally; forwards files others write locally to the GPU."""
+    """Writes and removes solver files locally as the GPU reports them; forwards what others write or remove
+    locally (Blender's stop file, Ctrl+drag's grab.json, which a drag's end removes) to the GPU."""
 
     def __init__(self, job_root, inbox, job_id):
         self.job_root, self.inbox, self.job_id = job_root, inbox, job_id
-        self.ours = {}
+        self.ours = {}                  # path -> (mtime, size) we wrote; None: we removed it
         self.lock = threading.Lock()
         self.seen = snapshot(job_root)
-        self.queue = []
         self.stopped = threading.Event()
+        self.done = False               # the run ended: nothing more goes to the GPU (its client is closing)
+        self.threads = []
 
     def write(self, path, data):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -125,19 +127,66 @@ class Mirror:
             st = os.stat(path)
             self.ours[path] = (st.st_mtime_ns, st.st_size)
 
+    def acker(self):
+        """A thread confirming the newest preview frame written ('ack', seq): the GPU sends the next only then.
+        Only the newest number goes out, so writing frames never waits on the network."""
+        self.ack_seq, self.ack_sent, self.ack_wake = 0, 0, threading.Event()
+
+        def loop():
+            while not self.done:
+                self.ack_wake.wait(1.0)
+                self.ack_wake.clear()
+                seq = self.ack_seq
+                if seq > self.ack_sent:
+                    self.send(("ack", seq))
+                    self.ack_sent = seq
+
+        th = threading.Thread(target=loop, daemon=True)
+        th.start()
+        self.threads.append(th)
+
+    def ack(self, seq):
+        self.ack_seq = max(self.ack_seq, seq)
+        self.ack_wake.set()
+
+    def remove(self, path):
+        with self.lock:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self.ours[path] = None
+
     def send(self, msg):
-        self.queue.append(msg)
-        try:
-            self.inbox[self.job_id] = list(self.queue)
-        except Exception as exc:                       # the next send carries it again
-            log(f"forward failed, retrying: {exc}")
+        for attempt in range(3):
+            if self.done and msg[0] != "kill":
+                return
+            try:
+                self.inbox.put(msg, partition=self.job_id)
+                return
+            except Exception as exc:
+                log(f"forward failed ({type(exc).__name__}), retrying")
+                time.sleep(0.2 * (attempt + 1))
+        log(f"forward of {msg[0]} {msg[1] if len(msg) > 1 else ''} gave up")
+
+    @staticmethod
+    def _ignored(p):
+        # our own temp names, and a writer's temp file that is renamed into place a moment later (grab.json.tmp)
+        return ".ac9modal." in p or p.endswith(".tmp")
 
     def watch(self):
         while not self.stopped.wait(POLL_S):
             with self.lock:
                 now = snapshot(self.job_root)
                 fresh = [p for p, sig in now.items()
-                         if self.seen.get(p) != sig and self.ours.get(p) != sig and ".ac9modal." not in p]
+                         if self.seen.get(p) != sig and self.ours.get(p) != sig and not self._ignored(p)]
+                for p in fresh:
+                    if p in self.ours and self.ours[p] is None:
+                        del self.ours[p]        # someone else made it again: its later removal is theirs
+                gone = [p for p in self.seen.keys() - now.keys()
+                        if not (p in self.ours and self.ours[p] is None) and not self._ignored(p)]
+                for p in gone:
+                    self.ours.pop(p, None)
                 self.seen = now
             for p in fresh:
                 try:
@@ -146,6 +195,8 @@ class Mirror:
                 except OSError:
                     continue
                 self.send(("file", p, data))
+            for p in gone:
+                self.send(("gone", p))
 
 
 def _note_failure(stage_dirs, reason):
@@ -208,7 +259,7 @@ def run(script, argv):
     log(f"job {job_id[:8]}: {n} files, {len(bundle) / 1e6:.2f} MB, {len(stage_dirs)} stage(s) -> Modal app {APP_NAME}")
 
     fn = modal.Function.from_name(APP_NAME, "run_stages")
-    inbox = modal.Dict.from_name("ac9-job-inbox", create_if_missing=True)
+    inbox = modal.Queue.from_name("ac9-job-inbox", create_if_missing=True)
     mirror = Mirror(job_root, inbox, job_id)
 
     def on_signal(signum, _frame):
@@ -219,7 +270,10 @@ def run(script, argv):
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
-    threading.Thread(target=mirror.watch, daemon=True).start()
+    watcher = threading.Thread(target=mirror.watch, daemon=True)
+    watcher.start()
+    mirror.threads.append(watcher)
+    mirror.acker()
 
     code = 1
     first = None
@@ -233,6 +287,10 @@ def run(script, argv):
                 sys.stdout.flush()
             elif kind == "file":
                 mirror.write(rest[0], rest[1])
+                if len(rest) > 2:                  # a preview frame (flow-controlled): say it arrived
+                    mirror.ack(rest[2])
+            elif kind == "gone":
+                mirror.remove(rest[0])
             elif kind == "exit":
                 code = int(rest[0] if rest[0] is not None else 1)
     except Exception as exc:
@@ -249,7 +307,11 @@ def run(script, argv):
         _note_failure(stage_dirs, reason)
         code = 1
     finally:
+        mirror.done = True
         mirror.stopped.set()
+        mirror.ack_wake.set()
+        for th in mirror.threads:              # before the Modal client closes at exit
+            th.join(timeout=3)
     log(f"done: exit {code} after {time.perf_counter() - t0:.1f} s")
     return code
 

@@ -22,6 +22,14 @@ CONNECT = os.path.join(HERE, 'connect.py')
 TOKEN_PAGE = 'https://modal.com/settings/tokens'
 
 
+def app_version():
+    """The version of the Modal app this add-on ships: modal_app.VERSION, computed the same way without importing
+    modal (Connect records the version it set up; a run with another one asks for Connect again)."""
+    import hashlib
+    with open(os.path.join(HERE, 'modal_app.py'), 'rb') as f:
+        return hashlib.sha256(f.read()).hexdigest()[:12]
+
+
 def supported_os():
     """The GPU rebuilds the job folder at the same absolute path, which only POSIX paths allow."""
     return os.name == 'posix'

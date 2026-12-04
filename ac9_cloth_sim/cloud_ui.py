@@ -65,6 +65,12 @@ def solver_command(python, script, args, context=None):
     return [python, script, *args]
 
 
+def native_three_unavailable():
+    """core/prepare_plan's hook: with Cloud GPU, Live runs the usual calculation instead of Native 3 (Native 3 keeps
+    its live output in a runtime folder of its own, outside the job folder the cloud run relays)."""
+    return "Cloud GPU runs the usual Live calculation" if enabled() else None
+
+
 def launch_error(context=None):
     """Why a Simulate press cannot go to the cloud, else None."""
     if not cloud.supported_os():
@@ -74,6 +80,8 @@ def launch_error(context=None):
     p = prefs(context)
     if getattr(p, 'modal_state', '') != 'ready':
         return "Cloud GPU is not connected: press Connect in the add-on preferences"
+    if getattr(p, 'modal_version', '') != cloud.app_version():
+        return "The add-on was updated: press Connect in the add-on preferences to update Cloud GPU"
     return None
 
 
@@ -89,6 +97,8 @@ def _poll_connect():
     if p is not None and row:
         p.modal_state = row.get('state', '')
         p.modal_status = row.get('message', '')
+        if row.get('state') == 'ready':
+            p.modal_version = row.get('version', '')
     for window in bpy.context.window_manager.windows:
         for area in window.screen.areas:
             if area.type == 'PREFERENCES':
@@ -167,6 +177,7 @@ def properties():
                                          description="The GPU type the solver runs on (billed by Modal per second)"),
         modal_state=bpy.props.StringProperty(default='', options={'HIDDEN'}),
         modal_status=bpy.props.StringProperty(default='', options={'HIDDEN'}),
+        modal_version=bpy.props.StringProperty(default='', options={'HIDDEN'}),   # what Connect set up
     )
 
 
@@ -193,7 +204,7 @@ def draw(layout, p):
     message = p.modal_status or tx("Not connected")
     for i, line in enumerate(wrap(message, 60)):
         col.label(text=line, translate=False, icon=icon if i == 0 else 'BLANK1')
-    for line in wrap(tx("Live and Local Sim need a local NVIDIA GPU; Simulate, Re-dress and Continue run in the cloud"), 60):
+    for line in wrap(tx("Simulate runs in the cloud. Pulling the cloth (Ctrl+drag) answers after a short network delay"), 60):
         col.label(text=line, translate=False)
 
 

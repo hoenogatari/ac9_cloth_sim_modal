@@ -81,6 +81,54 @@ class Failure(unittest.TestCase):
             self.assertEqual(json.loads(Path(tmp, 'run_log.json').read_text())['error'], 'stopped at frame 4')
 
 
+class Relay(unittest.TestCase):
+    """Blender -> GPU during a run: what one watch pass forwards (a fake queue stands in for Modal's)."""
+
+    class Queue:
+        def __init__(self):
+            self.sent = []
+
+        def put(self, msg, partition=None):
+            self.sent.append((partition, msg[0], os.path.basename(msg[1]) if len(msg) > 1 else None))
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.job = self.tmp.name
+        self.q = self.Queue()
+        self.m = runner.Mirror(self.job, self.q, 'job1')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tick(self):
+        """One pass of Mirror.watch(): its first wait says 'go on', the second 'stopped'."""
+        self.q.sent.clear()
+        waits = iter((False, True))
+        self.m.stopped = type('Once', (), {'wait': lambda _self, timeout=None: next(waits)})()
+        self.m.watch()
+        return [(k, n) for _p, k, n in self.q.sent]
+
+    def test_a_drag_and_its_release_reach_the_gpu(self):
+        grab = os.path.join(self.job, 'grab.json')
+        Path(grab + '.tmp').write_text('{}')     # a writer's temp file: never forwarded
+        os.replace(grab + '.tmp', grab)
+        self.assertEqual(self.tick(), [('file', 'grab.json')])
+        os.remove(grab)                           # the drag ends
+        self.assertEqual(self.tick(), [('gone', 'grab.json')])
+        self.assertTrue(all(p == 'job1' for p, _k, _n in self.q.sent))
+
+    def test_what_the_gpu_sent_is_not_sent_back(self):
+        live = os.path.join(self.job, 'live.npy')
+        self.m.write(live, b'frame 1')
+        self.assertEqual(self.tick(), [])
+        self.m.remove(live)
+        self.assertEqual(self.tick(), [])
+        Path(live).write_bytes(b'made by someone else')   # then made and removed by another writer: theirs
+        self.assertEqual(self.tick(), [('file', 'live.npy')])
+        os.remove(live)
+        self.assertEqual(self.tick(), [('gone', 'live.npy')])
+
+
 class Environment(unittest.TestCase):
     def test_token_only_when_both_parts_are_given(self):
         self.assertNotIn('MODAL_TOKEN_ID', cloud.environment('ak-1', '', 'L4'))

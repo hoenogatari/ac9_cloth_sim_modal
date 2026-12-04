@@ -5493,10 +5493,11 @@ class AC9_OT_SimDress(bpy.types.Operator):
             return {'CANCELLED'}
         from . import distribution
         if cloud_ui.enabled(context):
-            # Cloud GPU: no local runtime or driver to check; Live and Local Sim keep a local solver session
+            # Cloud GPU: no local runtime or driver to check (Live runs the usual calculation: prepare_plan hook)
             runtime_error = cloud_ui.launch_error(context)
-            if runtime_error is None and self.mode in ('LIVE', 'LOCAL'):
-                runtime_error = "Live and Local Sim need a local NVIDIA GPU; Simulate, Re-dress and Continue run in the cloud"
+            if runtime_error is None and getattr(context.scene.ac9_cloth_sim, 'accurate_research', False):
+                # the research solver (fast_live) keeps state outside the job folder the cloud run relays
+                runtime_error = "Accurate (Experimental) needs a local NVIDIA GPU; turn it off to simulate in the cloud"
         else:
             runtime_error = distribution.launch_error()
         if runtime_error:
@@ -7948,6 +7949,7 @@ class AC9ClothSimPreferences(bpy.types.AddonPreferences):
     modal_gpu: _CLOUD_PROPS['modal_gpu']
     modal_state: _CLOUD_PROPS['modal_state']
     modal_status: _CLOUD_PROPS['modal_status']
+    modal_version: _CLOUD_PROPS['modal_version']
 
     simulation_work_dir: bpy.props.StringProperty(
         name=JA.WORK_LABEL, description=JA.WORK_HELP, subtype='DIR_PATH', default='')
@@ -8183,6 +8185,7 @@ CLASSES = (AC9ClothSimPreferences, *cloud_ui.CLASSES, AC9_OT_SimDress, AC9_OT_Si
 def register():
     JA.register()
     BR.register()
+    PP.native_three_unavailable = cloud_ui.native_three_unavailable   # Cloud GPU: the usual Live (cloud_ui.py)
     for c in CLASSES:
         bpy.utils.register_class(c)
     if _stop_on_load not in bpy.app.handlers.load_pre:

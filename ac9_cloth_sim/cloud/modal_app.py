@@ -9,8 +9,9 @@ Contract with cloud/runner.py:
   * the solver runs as `python <same path>/solver/run_stages.py <argv>` with the forwarded environment
   * every file the solver writes or changes under the job folder is streamed back as ('file', path, bytes), process
     output as ('out', text), and finally ('exit', code)
-  * files Blender writes while the run goes on (the 'stop' file, Live's grab/params files) arrive through a
-    modal.Dict under the call's job id and are written here at the same path
+  * files Blender writes or removes while the run goes on (the 'stop' file, Live's grab.json / params.json; a
+    drag ends by removing grab.json) arrive through a modal.Queue partition named by the job id, and are written
+    or removed here at the same path; a file the solver removes is removed locally too ('gone', path)
 
 GPU: AC9_MODAL_GPU at deploy time (default L40S). It is baked into the image, so the deployed app reports it.
 """
@@ -38,14 +39,21 @@ image = (
     .pip_install("numpy<2.4", WARP, NEWTON)
     .env({"PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1", "AC9_MODAL_GPU": GPU})
 )
-info_image = modal.Image.debian_slim(python_version="3.12").env({"AC9_MODAL_GPU": GPU})
+# the version in the image: a new version always starts new containers (a warm old one never answers for it)
+info_image = modal.Image.debian_slim(python_version="3.12").env({"AC9_MODAL_GPU": GPU, "AC9_APP_VERSION": VERSION})
 # Warp's compiled kernels (a first run compiles for minutes; later runs load them in ms). Keyed by source hash, so
 # add-on updates add entries instead of breaking old ones.
 kernel_cache = modal.Volume.from_name("ac9-warp-kernel-cache", create_if_missing=True)
-inbox = modal.Dict.from_name("ac9-job-inbox", create_if_missing=True)
+# Blender -> GPU during a run: one partition per job (the stop file, Ctrl+drag's grab.json written and removed ...)
+inbox = modal.Queue.from_name("ac9-job-inbox", create_if_missing=True)
 
 CACHE = "/kcache"
 POLL_S = 0.15
+# The live preview, rewritten every frame (~0.3 MB for 23k vertices, many times a second): sent newest-first, one
+# at a time, the next only once the runner confirms the last ('ack', seq) or after ACK_WAIT_S. Sent as fast as it
+# was written, it queued up faster than a home connection carries it, and Blender showed frames seconds old.
+HOT = ("live.npy",)
+ACK_WAIT_S = 2.0
 
 
 def _snapshot(root):
@@ -103,41 +111,66 @@ def run_stages(bundle: bytes, job_root: str, script: str, argv: list, env: dict,
     threading.Thread(target=pump, daemon=True).start()
 
     seen = _snapshot(job_root)
-    applied = set()
+    hot = {}                                      # path -> newest contents not sent yet
+    flow = {"sent": 0, "acked": 0, "t": 0.0}
 
     def drain_inbox():
-        """Files Blender wrote locally during the run (stop, grab.json ...) and a kill request."""
+        """What Blender wrote or removed locally during the run, in order, and a kill request. Applied changes are
+        put into `seen`, so they are not sent back."""
         try:
-            msgs = inbox.get(job_id, None)
+            msgs = inbox.get_many(64, block=False, partition=job_id)
         except Exception:
             return False
-        if not msgs:
-            return False
         kill = False
-        for i, m in enumerate(msgs):
-            if i in applied:
-                continue
-            applied.add(i)
-            if m[0] == "kill":
+        for m in msgs:
+            if m[0] == "ack":
+                flow["acked"] = max(flow["acked"], m[1])
+            elif m[0] == "kill":
                 kill = True
             elif m[0] == "file":
                 _kind, path, data = m
                 os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "wb") as f:
+                with open(path + ".ac9in", "wb") as f:
                     f.write(data)
+                os.replace(path + ".ac9in", path)     # the solver never reads half a file
                 st = os.stat(path)
-                seen[path] = (st.st_mtime_ns, st.st_size)      # not echoed back
+                seen[path] = (st.st_mtime_ns, st.st_size)
+            elif m[0] == "gone":
+                try:
+                    os.remove(m[1])
+                except OSError:
+                    pass
+                seen.pop(m[1], None)
         return kill
 
     def changed_files():
         nonlocal seen
         now = _snapshot(job_root)
         for p, sig in now.items():
-            if seen.get(p) != sig:
+            if seen.get(p) != sig and not p.endswith(".ac9in"):
                 data = _read_stable(p)
-                if data is not None:
+                if data is None:
+                    continue
+                if os.path.basename(p) in HOT:
+                    hot[p] = data                 # replaces an older frame not sent yet
+                else:
                     yield ("file", p, data)
+        for p in seen.keys() - now.keys():
+            hot.pop(p, None)
+            yield ("gone", p)
         seen = now
+
+    def hot_files(final=False):
+        """The newest preview frame, when the runner has the last one (or at the end, whatever it has)."""
+        if not hot:
+            return
+        ready = flow["acked"] >= flow["sent"] or time.time() - flow["t"] > ACK_WAIT_S
+        if not (ready or final):
+            return
+        for p in list(hot):
+            flow["sent"] += 1
+            flow["t"] = time.time()
+            yield ("file", p, hot.pop(p), flow["sent"])
 
     try:
         while True:
@@ -150,6 +183,7 @@ def run_stages(bundle: bytes, job_root: str, script: str, argv: list, env: dict,
             if text:
                 yield ("out", text)
             yield from changed_files()
+            yield from hot_files()
             if done:
                 time.sleep(POLL_S)                 # last output lines from the pump thread
                 with lock:
@@ -157,6 +191,7 @@ def run_stages(bundle: bytes, job_root: str, script: str, argv: list, env: dict,
                 if text:
                     yield ("out", text)
                 yield from changed_files()
+                yield from hot_files(final=True)
                 break
             time.sleep(POLL_S)
         yield ("exit", proc.returncode)
@@ -168,12 +203,14 @@ def run_stages(bundle: bytes, job_root: str, script: str, argv: list, env: dict,
         except Exception:
             pass
         try:
-            inbox.pop(job_id, None)
+            inbox.clear(partition=job_id)
         except Exception:
             pass
 
 
-@app.function(image=info_image, timeout=60)
+# scaledown_window=2: a warm container of the previous version answered Connect's checks for minutes after a
+# redeploy (each check kept it warm); this one is gone between two checks
+@app.function(image=info_image, timeout=60, scaledown_window=2)
 def info() -> dict:
     """What is deployed (no GPU: a check costs a CPU second)."""
     return {"version": VERSION, "gpu": os.environ.get("AC9_MODAL_GPU", GPU), "newton": NEWTON, "warp": WARP}

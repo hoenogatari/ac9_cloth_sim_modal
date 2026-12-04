@@ -62,15 +62,21 @@ def main():
     try:
         with modal.enable_output():
             modal_app.app.deploy(name=modal_app.APP_NAME)
-        got = modal.Function.from_name(modal_app.APP_NAME, "info").remote()
+        # Right after a deploy a still-warm container of the old version may answer: ask until the new one does
+        got, t = None, time.time()
+        while time.time() - t < 120:
+            got = modal.Function.from_name(modal_app.APP_NAME, "info").remote()
+            if got.get("version") == want["version"]:
+                break
+            time.sleep(6)                        # longer than info()'s scaledown_window: the old one stops
     except AuthError:
         status("failed", "Modal refused the token: check the token ID and secret")
         return 1
     except Exception as exc:
         status("failed", f"Setup failed: {type(exc).__name__}: {str(exc)[:200]}")
         return 1
-    if got.get("version") != want["version"]:
-        status("failed", "The deployed solver reports another version")
+    if not got or got.get("version") != want["version"]:
+        status("failed", "The deployed solver still reports another version; press Connect again in a minute")
         return 1
     status("ready", "Connected. The first Simulate prepares the GPU programs and takes a few minutes longer",
            gpu=want["gpu"], version=want["version"], deployed=True)

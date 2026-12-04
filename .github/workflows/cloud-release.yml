@@ -102,8 +102,8 @@ jobs:
             echo "- Linux (x64): ac9_cloth_sim-$ver-linux_x64.zip"
             echo "- Windows with a local NVIDIA GPU: use the upstream release (openfashion-labs/ac9_cloth_sim)"
             echo
-            echo "Simulate, Re-dress and Continue run in your own Modal workspace and are billed to it per second."
-            echo "Live and Local Sim need a local NVIDIA GPU."
+            echo "Simulate runs in your own Modal workspace and is billed to it per second; pulling the cloth (Ctrl+drag)"
+            echo "answers after a short network delay. Accurate (Experimental) needs a local NVIDIA GPU."
             echo
             echo "SHA-256:"
             echo '```'

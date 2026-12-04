@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "ac9_cloth_sim"
-version = "0.6.0"
+version = "0.6.1"
 name = "AC9 Cloth Sim"
 tagline = "Sew garment patterns and drape them on avatars in Blender"
 maintainer = "AC9 <cg-tech@omnisinc.co>"
